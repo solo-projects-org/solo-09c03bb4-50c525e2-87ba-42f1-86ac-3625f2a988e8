@@ -1,0 +1,104 @@
+{
+  "format": "auc-audit-encoding-sample/v1",
+  "scenario": "cross_piece_conflict",
+  "title": "跨片冲突：两片单独都有解，但共用 b 不一致",
+  "description": "两片原报数完全相同（s=0 正例 1 个；s=1 负例 1 个）。片 alpha 的导出对应 p/q=1/1、b=5（t=5,6）；片 beta 的导出对应 b=9（t=9,10）。因此每个比例下各片区间都非空却互不相交，API 应判定 cross_piece_conflict，而不是指出某一片单独无解。第二个候选 1/2 下两片的单点区间分别为 b=11 与 b=19，仍冲突。",
+  "how_to_run": "Start the stack with 'docker compose up -d --build', ensure a fresh service (GET /audit -> 409), then run './scripts/encoding_demo.sh samples/encoding_cross_piece_conflict.json'. The runner posts setup_reports, reads snapshot_version from GET /audit, injects it into encoding_check and POSTs /audit/encoding-check.",
+  "setup_reports": [
+    {
+      "shard_id": "piece-alpha",
+      "bins": [
+        {
+          "score": 0,
+          "positives": 1,
+          "negatives": 0
+        },
+        {
+          "score": 1,
+          "positives": 0,
+          "negatives": 1
+        }
+      ]
+    },
+    {
+      "shard_id": "piece-beta",
+      "bins": [
+        {
+          "score": 0,
+          "positives": 1,
+          "negatives": 0
+        },
+        {
+          "score": 1,
+          "positives": 0,
+          "negatives": 1
+        }
+      ]
+    }
+  ],
+  "encoding_check": {
+    "pieces": [
+      {
+        "piece_id": "piece-alpha",
+        "bins": [
+          {
+            "score": 5,
+            "positives": 1,
+            "negatives": 0
+          },
+          {
+            "score": 6,
+            "positives": 0,
+            "negatives": 1
+          }
+        ]
+      },
+      {
+        "piece_id": "piece-beta",
+        "bins": [
+          {
+            "score": 9,
+            "positives": 1,
+            "negatives": 0
+          },
+          {
+            "score": 10,
+            "positives": 0,
+            "negatives": 1
+          }
+        ]
+      }
+    ],
+    "ratios": [
+      {
+        "p": 1,
+        "q": 1
+      },
+      {
+        "p": 1,
+        "q": 2
+      }
+    ]
+  },
+  "expected": {
+    "results": [
+      {
+        "index": 0,
+        "ratio": "1/1",
+        "feasible": false,
+        "interval": null,
+        "failure_kind": "cross_piece_conflict",
+        "unsolvable_piece_ids": []
+      },
+      {
+        "index": 1,
+        "ratio": "1/2",
+        "feasible": false,
+        "interval": null,
+        "failure_kind": "cross_piece_conflict",
+        "unsolvable_piece_ids": []
+      }
+    ],
+    "solvable_ratio_indices": []
+  }
+}

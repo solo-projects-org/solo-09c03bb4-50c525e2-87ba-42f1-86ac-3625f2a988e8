@@ -1,0 +1,101 @@
+{
+  "format": "auc-audit-encoding-sample/v1",
+  "scenario": "shared_closed_interval_with_merging",
+  "title": "同参数可解释：floor 并档 + 跨片区间交集为闭区间 [5,7]",
+  "description": "候选 p/q=1/10。片 piece-merge 的三个原分档 s=0,1,2 在某些 b 下被 floor 合并到同一导出档 t=0（计数聚合为 positives=3, negatives=6），该片可行 b∈[0,7]；片 piece-wide 只有一个原分档 s=5 对应导出 t=1（计数 4 正 2 负），可行 b∈[5,14]。全批共用区间为交集 [5,7]（闭区间，3 个整数 b）。诱饵比例 1/1 下并档片的各对要求互相矛盾的 b，单独无解。",
+  "how_to_run": "Start the stack with 'docker compose up -d --build', ensure a fresh service (GET /audit -> 409), then run './scripts/encoding_demo.sh samples/encoding_shared_interval.json'. The runner posts setup_reports, reads snapshot_version from GET /audit, injects it into encoding_check and POSTs /audit/encoding-check.",
+  "setup_reports": [
+    {
+      "shard_id": "piece-merge",
+      "bins": [
+        {
+          "score": 0,
+          "positives": 2,
+          "negatives": 1
+        },
+        {
+          "score": 1,
+          "positives": 1,
+          "negatives": 2
+        },
+        {
+          "score": 2,
+          "positives": 0,
+          "negatives": 3
+        }
+      ]
+    },
+    {
+      "shard_id": "piece-wide",
+      "bins": [
+        {
+          "score": 5,
+          "positives": 4,
+          "negatives": 2
+        }
+      ]
+    }
+  ],
+  "encoding_check": {
+    "pieces": [
+      {
+        "piece_id": "piece-merge",
+        "bins": [
+          {
+            "score": 0,
+            "positives": 3,
+            "negatives": 6
+          }
+        ]
+      },
+      {
+        "piece_id": "piece-wide",
+        "bins": [
+          {
+            "score": 1,
+            "positives": 4,
+            "negatives": 2
+          }
+        ]
+      }
+    ],
+    "ratios": [
+      {
+        "p": 1,
+        "q": 10
+      },
+      {
+        "p": 1,
+        "q": 1
+      }
+    ]
+  },
+  "expected": {
+    "results": [
+      {
+        "index": 0,
+        "ratio": "1/10",
+        "feasible": true,
+        "interval": [
+          5,
+          7
+        ],
+        "failure_kind": null,
+        "unsolvable_piece_ids": []
+      },
+      {
+        "index": 1,
+        "ratio": "1/1",
+        "feasible": false,
+        "interval": null,
+        "failure_kind": "piece_unsolvable",
+        "unsolvable_piece_ids": [
+          "piece-merge"
+        ]
+      }
+    ],
+    "solvable_ratio_indices": [
+      0
+    ]
+  }
+}

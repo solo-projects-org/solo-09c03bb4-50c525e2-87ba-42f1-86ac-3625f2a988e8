@@ -13,6 +13,15 @@ integers** and the float AUC is one correctly rounded division
 accumulates floating-point error, which is why the full-batch AUC is
 bit-for-bit identical before and after re-sharding.
 
+A second, firmware-oriented audit (`POST /audit/encoding-check`) answers the
+post-update mismatch question: given the snapshot number from `/audit`,
+per-piece **exported** integer-score histograms and up to 64 candidate
+ratios `p/q`, it decides whether the whole batch can be explained by one
+shared fixed-point map `t = floor((p*s + b)/q)` with a single integer `b`
+and returns the exact closed interval of feasible `b` per ratio. See
+[*Firmware encoding audit*](#firmware-encoding-audit-post-auditencoding-check)
+and the implementation/results write-up [`ENCODING_AUDIT_REPORT.md`](ENCODING_AUDIT_REPORT.md).
+
 ## Endpoints
 
 | Method | Path | Purpose |
@@ -21,6 +30,8 @@ bit-for-bit identical before and after re-sharding.
 | `POST` | `/shards/{shard_id}/report` | submit/replace one shard's whole report |
 | `GET` | `/audit` | metrics from one consistent snapshot |
 | `GET` | `/reports` | effective report per shard (version, example counts) |
+| `POST` | `/audit/encoding-check` | check exported histograms against one snapshot for candidate `p/q` ratios; per-ratio shared-`b` closed intervals and conflict diagnosis |
+| `POST` | `/encoding-check`, `/audit/encoding` | aliases of `/audit/encoding-check` (not listed in OpenAPI) |
 
 Every `POST /shards/{shard_id}/report` replaces that shard's whole report.
 `?revision_of=<shard_id>` marks an explicit late annotation and makes a
@@ -87,6 +98,166 @@ rejected, the old report stays effective.
   used on purpose: scaling to several workers would require an external
   store, which is out of scope here (see *Not done*).
 
+## Firmware encoding audit (`POST /audit/encoding-check`)
+
+After the QC camera firmware update, exported confidence scores no longer
+match the original reports. This endpoint helps the QC team decide whether
+the batch is explainable by **one shared set of fixed-point parameters**.
+
+The original score `s` (from the effective reports of the snapshot named by
+`snapshot_version`) is encoded to the exported integer score
+
+```
+t = floor((p * s + b) / q) = (p*s + b) // q      # q > 0, exact floor for negatives
+```
+
+where each candidate ratio has `1 <= p, q <= 10**9` and the integer offset
+`b` is **shared by every piece** in the batch. The request carries the
+snapshot number returned by `GET /audit`, one exported histogram per piece
+(`piece_id` + `bins` with `score`/`positives`/`negatives`; exported scores
+may be negative) and `1..64` ratios.
+
+### Request
+
+```json
+{
+  "snapshot_version": 1,
+  "pieces": [
+    {
+      "piece_id": "piece-neg",
+      "bins": [
+        {"score": -90, "positives": 2, "negatives": 1},
+        {"score": -80, "positives": 1, "negatives": 2},
+        {"score": -70, "positives": 3, "negatives": 0},
+        {"score": -60, "positives": 0, "negatives": 2}
+      ]
+    }
+  ],
+  "ratios": [{"p": 1, "q": 1}, {"p": 2, "q": 1}, {"p": 1, "q": 2}]
+}
+```
+
+Field-name aliases `snapshot_id`/`snapshot`, `shards`, `shard_id`/`id` and
+`histogram` are accepted for compatibility with the shard-report vocabulary.
+The body is parsed strictly: floats/booleans for integer fields, unknown
+fields, `p`/`q` outside `[1, 10**9]`, more than 64 ratios, duplicate piece
+ids or duplicate bin scores all yield **422**.
+
+### Consistency gates (whole request rejected with 409 and a reason)
+
+The check uses only the one effective original-report set of the referenced
+snapshot. Before any ratio is evaluated:
+
+1. **Snapshot freshness** — `snapshot_version` must equal the current
+   effective snapshot version. A smaller number is `snapshot_expired`
+   (the response names the current version and asks for a fresh `GET /audit`);
+   a larger/unknown number is `snapshot_unknown`; with no reports at all the
+   code is `snapshot_unavailable`.
+2. **Piece-set equality** — the requested piece ids must be exactly the
+   snapshot's shard ids. `piece_set_mismatch` lists `missing_piece_ids` and
+   `extra_piece_ids`.
+3. **Per-piece class totals** — each piece's exported
+   `sum(positives)`/`sum(negatives)` must equal the original report's totals.
+   `piece_totals_mismatch` reports both pairs.
+
+The 409 body is `{"detail": "<human-readable reason>", "reason_code": "...",
+"context": {...}}`.
+
+### Response: one closed `b` interval per ratio
+
+For every ratio the response contains `results[i]` with:
+
+* `interval`: the **batch closed interval** `[b_min, b_max]` of integer `b`
+  that works for every piece, or `null` when no shared `b` exists;
+  `b_lower`/`b_upper` duplicate the endpoints.
+* `piece_results[]`: the same interval (or `null`) for each piece with the
+  alignment reason when that piece is individually impossible
+  (`count_alignment_mismatch` or `b_interval_empty`).
+* `failure_kind`: `null` when feasible; otherwise
+  - `piece_unsolvable` with `unsolvable_piece_ids` naming the pieces that
+    have no solution on their own for this ratio; or
+  - `cross_piece_conflict` when **every** piece has a non-empty interval but
+    the intervals do not intersect, i.e. each piece is individually
+    explainable yet no single shared `b` exists.
+* `message` / top-level `conclusion`: Chinese explanations with the exact
+  intervals and the feasible ratio indices (`solvable_ratio_indices`).
+
+A feasible example (the negative-score sample, ratio `1/1`):
+
+```json
+{
+  "ratio": "1/1", "feasible": true, "interval": [-100, -100],
+  "b_lower": -100, "b_upper": -100, "failure_kind": null,
+  "piece_results": [{"piece_id": "piece-neg", "feasible": true, "interval": [-100, -100], "aligned_groups": 4}]
+}
+```
+
+A cross-piece conflict (two pieces requiring `b = 5` and `b = 9`):
+
+```json
+{
+  "ratio": "1/1", "feasible": false, "interval": null,
+  "failure_kind": "cross_piece_conflict", "unsolvable_piece_ids": [],
+  "piece_results": [
+    {"piece_id": "piece-alpha", "feasible": true, "interval": [5, 5]},
+    {"piece_id": "piece-beta", "feasible": true, "interval": [9, 9]}
+  ]
+}
+```
+
+### How the interval is computed (exact integer arithmetic)
+
+The encoding is monotone, so sorted original score levels split into
+consecutive groups, each group landing on one sorted exported bin. Exact
+per-bin count equality forces every exported cumulative
+`(positives, negatives)` boundary to coincide with an original cumulative
+boundary; canonical bins are non-zero, so cumulative vectors are unique and
+the alignment is unique when it exists (this also handles floor merging of
+several original levels into one exported bin with aggregated counts). For
+an original score `s` aligned to exported score `t`,
+
+```
+floor((p*s + b)/q) = t  iff  t*q - p*s <= b <= (t+1)*q - p*s - 1
+```
+
+Each piece interval is the intersection of its per-bin windows; the batch
+interval is the intersection across pieces. There is **no floating point
+anywhere**, so multiplying every count on both sides by the same factor
+changes neither the alignment nor any interval (covered by property tests
+with factors 1/2/7/1000 and an end-to-end HTTP scaling test). The
+implementation supports the stated **100,000 total bins** across original
+reports and exports with 64 ratios (measured ~1.2 s in the core and
+~0.43 s for a 100k-bin HTTP call with 4 ratios in this environment).
+
+### Encoding samples and demo
+
+| File | Scenario | Expected headline |
+| --- | --- | --- |
+| `samples/encoding_negative_scores.json` | negative exported scores (`s-100` shifts 10..40 to -90..-60) | `1/1` → `interval [-100,-100]`; decoys `2/1`, `1/2` empty |
+| `samples/encoding_cross_piece_conflict.json` | two identical original pieces exported with `b=5` vs `b=9` | both ratios `cross_piece_conflict`; per-piece `[5,5]` / `[9,9]` (and `[11,11]` / `[19,19]` for `1/2`) |
+| `samples/encoding_shared_interval.json` | floor merging + cross-piece intersection | `1/10` → shared closed interval `[5,7]`; `1/1` names `piece-merge` unsolvable |
+| `samples/encoding_piece_unsolvable.json` | one original score's counts split across two export bins | both ratios `piece_unsolvable` / `count_alignment_mismatch` |
+
+Each fixture contains `setup_reports` (the original reports to POST), the
+`encoding_check` body (snapshot version injected by the runner) and an
+`expected` block produced by an independent brute-force `b` enumerator in
+`scripts/make_encoding_samples.py` and cross-checked against the core.
+
+Run one sample against a fresh Compose stack (the service is in-memory and
+the piece set must match the snapshot exactly, so restart between samples):
+
+```bash
+docker compose up -d --build
+./scripts/encoding_demo.sh samples/encoding_negative_scores.json
+docker compose restart
+./scripts/encoding_demo.sh samples/encoding_cross_piece_conflict.json
+```
+
+`./scripts/encoding_demo_all.sh` runs all four samples and isolates each one:
+it restarts the Compose service when Docker Compose is available, otherwise
+it starts a temporary local uvicorn per sample. Regenerate the fixtures
+byte-stably with `python3 -I scripts/make_encoding_samples.py`.
+
 ## Run with Docker Compose
 
 ```bash
@@ -106,10 +277,14 @@ python3 -m pip install -e '.[test]'
 python3 -m pytest -q
 ```
 
-25 tests: hand-checked AUCs, a brute-force pair enumerator, re-sharding
+96 tests: hand-checked AUCs, a brute-force pair enumerator, re-sharding
 invariance across several seeds and shard counts, sample fixtures, report
-rejection/revision behaviour, and snapshot consistency under concurrent
-revisions.
+rejection/revision behaviour, snapshot consistency under concurrent
+revisions, plus the encoding audit: randomized brute-force equivalence of
+the derived `b` intervals (40 seeds × several ratios), batch intersection
+and conflict diagnosis, common-count scaling invariance, the 100k-bin/64-
+ratio performance bound, every HTTP gate and strict-validation case, and
+all four committed encoding samples through the API.
 
 ## Samples (`samples/`)
 
@@ -133,12 +308,17 @@ python3 -I scripts/make_samples.py
 ## Layout
 
 ```
-app/metrics.py     exact pair counting (integer → one float division)
-app/sampling.py    deterministic re-sharding for samples/tests
-app/store.py       copy-on-write snapshots, whole-shard replacement
-app/models.py      strict request/response schemas
-app/main.py        FastAPI endpoints
-scripts/           fixture generator, expected-value helper, demo
+app/metrics.py       exact pair counting (integer → one float division)
+app/encoding.py      fixed-point encoding audit: cumulative alignment,
+                     exact b-interval derivation, batch intersection/diagnosis
+app/sampling.py      deterministic re-sharding for samples/tests
+app/store.py         copy-on-write snapshots, whole-shard replacement
+app/models.py        strict request/response schemas (AUC + encoding check)
+app/main.py          FastAPI endpoints (AUC audit + encoding-check API)
+scripts/             fixture generators, expected-value helper, demos
+samples/             AUC fixtures + encoding scenario fixtures (4)
+tests/               AUC tests + encoding core/API/sample tests
+ENCODING_AUDIT_REPORT.md  task write-up: implementation, measured results, remainders
 ```
 
 ## Not done
@@ -147,11 +327,21 @@ scripts/           fixture generator, expected-value helper, demo
   deployment would need a shared store.
 * No authentication or per-shard authorization.
 * Scores are unbounded Python ints (fine for the histogram math); there is
-  no declared confidence-score range.
+  no declared confidence-score range. The candidate `p/q` are bounded to
+  `[1, 10**9]` per the encoding-check spec; `b` itself is derived exactly and
+  is not range-limited.
 * Audit cost is linear in the number of distinct scores per report and
   re-computed on every submission; for very large batches a cached
-  incremental merge per shard would be worthwhile.
-* Docker Compose is provided but **Docker was unavailable in this
-  environment**, so the image build and compose startup were not executed
-  here; the same package was verified to install and import via
-  `pip install --target`.
+  incremental merge per shard would be worthwhile. The encoding check is
+  `O(64 × total bins)` exact integer work with the count alignment computed
+  once per piece.
+* Snapshot history is not retained: the encoding check accepts only the
+  current effective snapshot number and reports older numbers as expired.
+  Auditing a historical snapshot would require a snapshot store.
+* Docker Compose is provided and the image build path (`pip install .`,
+  which now includes `app/encoding.py`) was verified by installing the
+  package into a clean Python user site and importing it, and the service
+  was exercised with real uvicorn + curl via `scripts/encoding_demo_all.sh`;
+  however **no Docker daemon/CLI was available in this verification
+  environment**, so `docker compose up --build` itself was not executed
+  here.

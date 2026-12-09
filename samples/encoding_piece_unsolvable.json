@@ -1,0 +1,78 @@
+{
+  "format": "auc-audit-encoding-sample/v1",
+  "scenario": "piece_individually_unsolvable",
+  "title": "单片无解：同一原分档的计数被拆到两个导出档",
+  "description": "片 piece-bad-align 的原报数中 2 个正例都在同一原分 s=1（同一 s 必然映射到同一导出 t），导出却把正例拆成 t=0 档 1 个、t=1 档 1 个；累计正负向量对不上任何单调对齐，因此该片刻画为 count_alignment_mismatch，对任何比例/任何 b 都无解，API 应直接点名该片。",
+  "how_to_run": "Start the stack with 'docker compose up -d --build', ensure a fresh service (GET /audit -> 409), then run './scripts/encoding_demo.sh samples/encoding_piece_unsolvable.json'. The runner posts setup_reports, reads snapshot_version from GET /audit, injects it into encoding_check and POSTs /audit/encoding-check.",
+  "setup_reports": [
+    {
+      "shard_id": "piece-bad-align",
+      "bins": [
+        {
+          "score": 1,
+          "positives": 2,
+          "negatives": 0
+        },
+        {
+          "score": 2,
+          "positives": 0,
+          "negatives": 3
+        }
+      ]
+    }
+  ],
+  "encoding_check": {
+    "pieces": [
+      {
+        "piece_id": "piece-bad-align",
+        "bins": [
+          {
+            "score": 0,
+            "positives": 1,
+            "negatives": 0
+          },
+          {
+            "score": 1,
+            "positives": 1,
+            "negatives": 3
+          }
+        ]
+      }
+    ],
+    "ratios": [
+      {
+        "p": 1,
+        "q": 1
+      },
+      {
+        "p": 9,
+        "q": 2
+      }
+    ]
+  },
+  "expected": {
+    "results": [
+      {
+        "index": 0,
+        "ratio": "1/1",
+        "feasible": false,
+        "interval": null,
+        "failure_kind": "piece_unsolvable",
+        "unsolvable_piece_ids": [
+          "piece-bad-align"
+        ]
+      },
+      {
+        "index": 1,
+        "ratio": "9/2",
+        "feasible": false,
+        "interval": null,
+        "failure_kind": "piece_unsolvable",
+        "unsolvable_piece_ids": [
+          "piece-bad-align"
+        ]
+      }
+    ],
+    "solvable_ratio_indices": []
+  }
+}

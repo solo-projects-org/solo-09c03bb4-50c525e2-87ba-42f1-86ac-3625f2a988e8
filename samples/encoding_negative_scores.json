@@ -1,0 +1,115 @@
+{
+  "format": "auc-audit-encoding-sample/v1",
+  "scenario": "negative_export_scores",
+  "title": "负分导出：固件偏移把正分区间整体移到负数",
+  "description": "固件定点参数为 p/q=1/1、全批共用 b=-100：原报数 s∈{10,20,30,40} 被编码为 t=s-100∈{-90,-80,-70,-60}（导出分数为负），每档正负例计数不变。候选比例含真实比例 1/1 与两个无解诱饵 2/1、1/2。",
+  "how_to_run": "Start the stack with 'docker compose up -d --build', ensure a fresh service (GET /audit -> 409), then run './scripts/encoding_demo.sh samples/encoding_negative_scores.json'. The runner posts setup_reports, reads snapshot_version from GET /audit, injects it into encoding_check and POSTs /audit/encoding-check.",
+  "setup_reports": [
+    {
+      "shard_id": "piece-neg",
+      "bins": [
+        {
+          "score": 10,
+          "positives": 2,
+          "negatives": 1
+        },
+        {
+          "score": 20,
+          "positives": 1,
+          "negatives": 2
+        },
+        {
+          "score": 30,
+          "positives": 3,
+          "negatives": 0
+        },
+        {
+          "score": 40,
+          "positives": 0,
+          "negatives": 2
+        }
+      ]
+    }
+  ],
+  "encoding_check": {
+    "pieces": [
+      {
+        "piece_id": "piece-neg",
+        "bins": [
+          {
+            "score": -90,
+            "positives": 2,
+            "negatives": 1
+          },
+          {
+            "score": -80,
+            "positives": 1,
+            "negatives": 2
+          },
+          {
+            "score": -70,
+            "positives": 3,
+            "negatives": 0
+          },
+          {
+            "score": -60,
+            "positives": 0,
+            "negatives": 2
+          }
+        ]
+      }
+    ],
+    "ratios": [
+      {
+        "p": 1,
+        "q": 1
+      },
+      {
+        "p": 2,
+        "q": 1
+      },
+      {
+        "p": 1,
+        "q": 2
+      }
+    ]
+  },
+  "expected": {
+    "results": [
+      {
+        "index": 0,
+        "ratio": "1/1",
+        "feasible": true,
+        "interval": [
+          -100,
+          -100
+        ],
+        "failure_kind": null,
+        "unsolvable_piece_ids": []
+      },
+      {
+        "index": 1,
+        "ratio": "2/1",
+        "feasible": false,
+        "interval": null,
+        "failure_kind": "piece_unsolvable",
+        "unsolvable_piece_ids": [
+          "piece-neg"
+        ]
+      },
+      {
+        "index": 2,
+        "ratio": "1/2",
+        "feasible": false,
+        "interval": null,
+        "failure_kind": "piece_unsolvable",
+        "unsolvable_piece_ids": [
+          "piece-neg"
+        ]
+      }
+    ],
+    "solvable_ratio_indices": [
+      0
+    ]
+  }
+}
